@@ -325,9 +325,6 @@ function executeCommand(reply, connection) {
 
 
 const server = net.createServer(connection => {
-    server.on("error", (err) => {
-        console.error("Server error:", err.message);
-    });
     clients.add(connection);
     console.log("Client Connected...");
     let buffer = Buffer.alloc(0);
@@ -353,6 +350,10 @@ const server = net.createServer(connection => {
     connection.on("error", err => {
         console.log("Connection Error:", err.message);
     });
+});
+
+server.on("error", (err) => {
+    console.error("Server error:", err.message);
 });
 
 let shuttingDown = false;

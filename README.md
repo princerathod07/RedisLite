@@ -6,25 +6,25 @@ It communicates over TCP and implements a simplified version of the Redis Serial
 
 ## Features
 
-- TCP server using Node.js
-- Custom RESP parser
-- In-memory key-value storage using JavaScript Map
-- Multiple client connections
+- TCP server using Node.js (`net`)
+- Custom RESP parser with chunked buffer reassembly and command pipelining
+- In-memory key-value storage using JavaScript `Map`
+- Multiple client connections with graceful `SIGINT`/`SIGTERM` shutdown
 - Commands:
-  - PING
-  - SET
-  - GET
-  - DEL
-  - EXISTS
-  - INCR
-  - DECR
-  - EXPIRE
-  - TTL
-  - MSET
-  - MGET
-  - FLUSHDB
-  - KEYS *
-- Automatic expiration of keys
+  - `PING`
+  - `SET`
+  - `GET`
+  - `DEL`
+  - `EXISTS`
+  - `INCR`
+  - `DECR`
+  - `EXPIRE`
+  - `TTL`
+  - `MSET`
+  - `MGET`
+  - `FLUSHDB`
+  - `KEYS *`
+- Dual lazy and periodic active key expiration
 
 ## Technologies
 
@@ -36,10 +36,25 @@ It communicates over TCP and implements a simplified version of the Redis Serial
 ## Running the server
 
 ```bash
-node server.js
+node index.js
 ```
 
-The server listens on port `1234`.
+The server listens on port `1234`. You can connect using `redis-cli`:
+
+```bash
+redis-cli -p 1234
+```
+
+## Demo & Screenshots
+
+### Server Startup & Client Connection
+![Server startup and redis-cli connection](./assets/first.png)
+
+### Commands, Error Handling & TTL Expiration
+![RedisLite commands and TTL expiration demo](./assets/second.png)
+
+### Full Server Logs & Client Session
+![Server logs alongside completed redis-cli session](./assets/third.png)
 
 ## Project Status
 
