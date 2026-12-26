@@ -15,3 +15,7 @@ Thumbs.db
 
 # Editor settings
 .vscode/
+
+# Snapshots
+dump.json
+dump.json.tmp

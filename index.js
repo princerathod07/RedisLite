@@ -1,4 +1,10 @@
 const net = require("net"); // built-in NodeJS
+const fs = require("fs");
+const path = require("path");
+
+const DUMP_FILE = path.join(__dirname, "dump.json");
+const TEMP_DUMP_FILE = path.join(__dirname, "dump.json.tmp");
+const SNAPSHOT_INTERVAL_MS = 30_000;
 
 const clients = new Set();
 const store = new Map();
@@ -358,6 +364,158 @@ server.on("error", (err) => {
 
 let shuttingDown = false;
 let forceTimer;
+let snapshotTimer;
+let activeSavePromise = null;
+
+function serializeSnapshot() {
+    cleanupExpiredKeys();
+    return {
+        payload: JSON.stringify({
+            store: Array.from(store.entries()),
+            expiry: Array.from(expiry.entries())
+        }),
+        keyCount: store.size
+    };
+}
+
+async function writeSnapshotFile(payload) {
+    let fileHandle;
+    try {
+        fileHandle = await fs.promises.open(TEMP_DUMP_FILE, "w");
+        await fileHandle.writeFile(payload, "utf8");
+        await fileHandle.sync();
+        await fileHandle.close();
+        fileHandle = null;
+        await fs.promises.rename(TEMP_DUMP_FILE, DUMP_FILE);
+    } catch (err) {
+        if (fileHandle) {
+            await fileHandle.close().catch(() => {});
+        }
+        await fs.promises.unlink(TEMP_DUMP_FILE).catch(() => {});
+        throw err;
+    }
+}
+
+function saveSnapshot() {
+    if (activeSavePromise) {
+        return activeSavePromise;
+    }
+
+    let snapshot;
+    try {
+        snapshot = serializeSnapshot();
+    } catch (err) {
+        console.error("Failed to serialize snapshot:", err.message);
+        return Promise.resolve(false);
+    }
+
+    activeSavePromise = writeSnapshotFile(snapshot.payload)
+        .then(() => {
+            console.log(`Snapshot saved to ${path.basename(DUMP_FILE)} (${snapshot.keyCount} keys).`);
+            return true;
+        })
+        .catch((err) => {
+            console.error("Failed to save snapshot:", err.message);
+            return false;
+        })
+        .finally(() => {
+            activeSavePromise = null;
+        });
+
+    return activeSavePromise;
+}
+
+function loadSnapshot() {
+    try {
+        fs.unlinkSync(TEMP_DUMP_FILE);
+    } catch (err) {
+        if (err.code !== "ENOENT") {
+            console.error("Failed to clean up stale temp snapshot:", err.message);
+        }
+    }
+
+    let raw;
+    try {
+        raw = fs.readFileSync(DUMP_FILE, "utf8");
+    } catch (err) {
+        if (err.code === "ENOENT") {
+            console.log("No snapshot file found. Starting with an empty database.");
+            return;
+        }
+        console.error("Failed to read snapshot file:", err.message);
+        return;
+    }
+
+    let parsed;
+    try {
+        parsed = JSON.parse(raw);
+    } catch (err) {
+        console.error("Failed to parse snapshot file (invalid JSON):", err.message);
+        return;
+    }
+
+    if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        !Array.isArray(parsed.store) ||
+        !Array.isArray(parsed.expiry)
+    ) {
+        console.error("Invalid snapshot format: expected { store: [], expiry: [] }.");
+        return;
+    }
+
+    const loadedExpiry = new Map();
+    for (const entry of parsed.expiry) {
+        if (!Array.isArray(entry) || entry.length !== 2) {
+            console.error("Invalid expiry entry in snapshot; skipping malformed entry.");
+            continue;
+        }
+        const [key, expiresAt] = entry;
+        if (typeof key !== "string" || typeof expiresAt !== "number" || !Number.isFinite(expiresAt)) {
+            console.error("Invalid expiry key/timestamp in snapshot; skipping entry.");
+            continue;
+        }
+        loadedExpiry.set(key, expiresAt);
+    }
+
+    const now = Date.now();
+    let expiredCount = 0;
+    let invalidCount = 0;
+
+    for (const entry of parsed.store) {
+        if (!Array.isArray(entry) || entry.length !== 2) {
+            invalidCount++;
+            continue;
+        }
+        const [key, value] = entry;
+        if (typeof key !== "string" || typeof value !== "string") {
+            invalidCount++;
+            continue;
+        }
+
+        const expiresAt = loadedExpiry.get(key);
+        if (expiresAt !== undefined) {
+            if (now >= expiresAt) {
+                store.delete(key);
+                expiry.delete(key);
+                expiredCount++;
+                continue;
+            }
+            expiry.set(key, expiresAt);
+        } else {
+            expiry.delete(key);
+        }
+
+        store.set(key, value);
+    }
+
+    console.log(
+        `Restored ${store.size} key(s) from snapshot` +
+        (expiredCount > 0 ? ` (${expiredCount} expired key(s) skipped)` : "") +
+        (invalidCount > 0 ? ` (${invalidCount} invalid entry/entries skipped)` : "") +
+        "."
+    );
+}
 
 function shutdown() {
     if (shuttingDown) return;
@@ -367,9 +525,14 @@ function shutdown() {
     console.log("\nShutting down RedisLite...");
 
     clearInterval(expirationTimer);
+    clearInterval(snapshotTimer);
 
-    server.close(() => {
+    server.close(async () => {
         clearTimeout(forceTimer);
+        if (activeSavePromise) {
+            await activeSavePromise;
+        }
+        await saveSnapshot();
         console.log("RedisLite server closed successfully.");
     });
 
@@ -391,6 +554,10 @@ function shutdown() {
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
+loadSnapshot();
+
 const expirationTimer = setInterval(cleanupExpiredKeys, 1000);
 expirationTimer.unref();
+snapshotTimer = setInterval(saveSnapshot, SNAPSHOT_INTERVAL_MS);
+snapshotTimer.unref();
 server.listen(1234, ()=>console.log(`Custom Redis Server running on port : 1234`));
